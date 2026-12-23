@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Vesper</title>
+<style>
+:root{--fond:#e9ece6;--encre:#1d2a26;--gris:#5c6963;--trait:#c3cbc3;--jaune:#f2b705}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;display:flex;flex-direction:column;background:var(--fond);color:var(--encre);font:17px/1.5 "Trebuchet MS",Verdana,sans-serif}
+header{display:flex;justify-content:space-between;align-items:center;padding:14px 20px}
+h1{font-size:22px;margin:0}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;border:2px solid var(--encre);background:none;border-radius:6px;padding:8px 14px;min-height:44px}
+:focus-visible{outline:3px solid var(--jaune);outline-offset:2px}
+canvas{width:100%;height:110px;display:block}
+#fil{flex:1;overflow:auto;padding:8px 20px;width:100%;max-width:720px;margin:0 auto}
+#fil p{margin:0 0 14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.moi{color:var(--gris);padding-left:14px;border-left:3px solid var(--trait)}
+#fil a{display:inline-block;margin:0 0 16px;padding:9px 14px;background:var(--encre);color:var(--fond);border-radius:6px;text-decoration:none}
+form#f{display:flex;gap:8px;padding:12px 20px 18px;width:100%;max-width:720px;margin:0 auto}
+input,select{width:100%;min-width:0;padding:10px 12px;min-height:44px;border:2px solid var(--trait);border-radius:6px;background:#fff}
+#mic{background:var(--jaune);font-weight:bold}
+#mic.on{background:var(--encre);color:var(--fond)}
+dialog{border:2px solid var(--encre);border-radius:8px;background:var(--fond);color:inherit;width:min(440px,92vw);padding:20px}
+dialog label{display:block;margin-bottom:14px}
+small{color:var(--gris);display:block}
+</style></head><body>
+<header><h1 id="titre"></h1><button id="reg">Réglages</button></header>
+<canvas id="c" aria-hidden="true"></canvas>
+<main id="fil" aria-live="polite"></main>
+<form id="f"><input id="t" aria-label="Ta demande" placeholder="Écris ou parle" autocomplete="off"><button type="button" id="mic">Parler</button></form>
+<dialog id="d"><form method="dialog">
+<label>Nom de l'assistant<input id="nom" maxlength="20"></label>
+<label>Ta ville<input id="ville"></label>
+<label>Voix<select id="voix"></select></label>
+<label>Clé API Claude (facultatif)<input id="cle" type="password" autocomplete="off"><small>Pour les vraies conversations. Payant à l'usage. Elle reste dans ce navigateur : ne la mets pas sur un ordinateur partagé.</small></label>
+<button>Enregistrer</button></form></dialog>
+<script>
+const $=i=>document.getElementById(i);
+const lire=(k,d)=>{try{return JSON.parse(localStorage.getItem('vesper_'+k))??d}catch{return d}};
+const garder=(k,v)=>{try{localStorage.setItem('vesper_'+k,JSON.stringify(v))}catch{}};
+let R=lire('reglages',{nom:'Vesper',ville:'Charleroi',voix:'',cle:''}),notes=lire('notes',[]),hist=[],niveau=0,occupe=false;
+const titre=()=>{$('titre').textContent=document.title=R.nom};titre();
+function ligne(t,c){const p=document.createElement('p');p.textContent=t;if(c)p.className=c;$('fil').append(p);p.scrollIntoView();return p}
+// ---- voix
+const S=window.speechSynthesis;
+const voixFr=()=>S?S.getVoices().filter(v=>/^fr/i.test(v.lang)):[];
+function dire(t){if(!S)return;S.cancel();const u=new SpeechSynthesisUtterance(t);u.lang='fr-FR';
+ const v=voixFr();u.voice=v.find(x=>x.name===R.voix)||v.find(x=>/paul|henri|thomas|claude|male/i.test(x.name))||v[0]||null;
+ u.pitch=.8;u.rate=.98;u.onstart=()=>niveau=1;u.onend=u.onerror=()=>niveau=0;S.speak(u)}
+function repond(t){ligne(t);dire(t)}
+// ---- connecteurs
+const J=async u=>{const r=await fetch(u);if(!r.ok)throw Error('service '+r.status);return r.json()};
+const CIEL=c=>c==0?'ciel dégagé':c<=3?'quelques nuages':c<=48?'brouillard':c<=57?'bruine':c<=67?'pluie':c<=77?'neige':c<=82?'averses':c<=86?'averses de neige':'orage';
+const LIENS={youtube:['YouTube',q=>'https://www.youtube.com/results?search_query='+q],spotify:['Spotify',q=>'https://open.spotify.com/search/'+q],
+ maps:['Google Maps',q=>'https://www.google.com/maps/search/?api=1&query='+q],gmail:['un brouillon Gmail',q=>'https://mail.google.com/mail/?view=cm&fs=1&body='+q],
+ agenda:['Google Agenda',q=>'https://calendar.google.com/calendar/render?action=TEMPLATE&text='+q],whatsapp:['WhatsApp',q=>'https://wa.me/?text='+q],google:['Google',q=>'https://www.google.com/search?q='+q]};
+const O={
+ async meteo({ville}){const g=await J('https://geocoding-api.open-meteo.com/v1/search?count=1&language=fr&name='+encodeURIComponent(ville||R.ville));
+  if(!g.results)return `Je ne trouve pas la ville ${ville||R.ville}.`;const l=g.results[0];
+  const m=await J(`https://api.open-meteo.com/v1/forecast?latitude=${l.latitude}&longitude=${l.longitude}&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code&timezone=auto&forecast_days=2`),d=m.daily,r=Math.round;
+  return `À ${l.name} : ${r(m.current.temperature_2m)} degrés, ${CIEL(m.current.weather_code)}. Demain, de ${r(d.temperature_2m_min[1])} à ${r(d.temperature_2m_max[1])} degrés, ${CIEL(d.weather_code[1])}, ${d.precipitation_probability_max[1]} % de risque de pluie.`},
+ async wikipedia({sujet}){const j=await J('https://fr.wikipedia.org/w/api.php?action=query&generator=search&gsrlimit=1&prop=extracts&exintro=1&explaintext=1&exsentences=2&format=json&origin=*&gsrsearch='+encodeURIComponent(sujet));
+  const p=j.query&&Object.values(j.query.pages)[0];return p&&p.extract?p.extract+' (Wikipédia)':`Je n'ai rien trouvé sur ${sujet}.`},
+ ouvrir({service,texte}){const s=LIENS[service]||LIENS.google,a=document.createElement('a');a.href=s[1](encodeURIComponent(texte||''));a.target='_blank';a.rel='noopener';a.textContent='Ouvrir '+s[0];
+  $('fil').append(a);a.scrollIntoView();return `C'est prêt : appuie sur le bouton pour ouvrir ${s[0]}.`},
+ minuteur({minutes,motif}){minutes=Number(minutes);if(!(minutes>0&&minutes<=1440))return 'Donne-moi une durée entre une seconde et 24 heures.';
+  setTimeout(()=>repond('Le temps est écoulé'+(motif?' : '+motif:'')+'.'),minutes*6e4);return `Minuteur lancé : ${minutes<1?Math.round(minutes*60)+' seconde'+(minutes>=1/30?'s':''):String(minutes).replace('.',',')+' minute'+(minutes>=2?'s':'')}. Garde la page ouverte.`},
+ noter({texte}){notes.push(texte);garder('notes',notes);return 'Noté : '+texte},
+ lire_notes(){return notes.length?'Tes notes : '+notes.join(' ; '):"Tu n'as aucune note."},
+ heure(){return 'Nous sommes le '+new Date().toLocaleString('fr-BE',{weekday:'long',day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'})+'.'}
+};
+// ---- sans clé : commandes simples
+async function simple(q){let m;const s=q.trim().replace(/[?.!]+$/,'').trim();
+ if(m=s.match(/^(?:note|noter|retiens)(?: que)?\s*:?\s+(.+)/i))return O.noter({texte:m[1]});
+ if(/mes notes/i.test(s))return O.lire_notes();
+ if(m=s.match(/(\d+(?:[.,]\d+)?)\s*(sec|min|h)/i))if(/minuteur|minuterie|timer|rappelle|chrono/i.test(s)){const n=parseFloat(m[1].replace(',','.')),u=m[2].toLowerCase();return O.minuteur({minutes:u=='sec'?n/60:u=='h'?n*60:n})}
+ if(/météo|meteo|quel temps/i.test(s)){m=s.match(/(?:^|\s)(?:à|a|pour)\s+(.+)$/i);return O.meteo({ville:m&&m[1].replace(/\s*(demain|aujourd.hui)$/i,'')})}
+ if(/quelle heure|quel jour|quelle date/i.test(s))return O.heure();
+ for(const [k,re] of [['youtube',/youtube|vidéo/i],['spotify',/spotify|musique/i],['whatsapp',/whatsapp/i],['gmail',/mail/i],['agenda',/agenda|calendrier|rendez-vous/i],['maps',/itinéraire|maps|où se trouve/i]])
+  if(re.test(s))return O.ouvrir({service:k,texte:s.replace(/^(mets|cherche|ouvre|écris|ajoute|trouve)(-moi)?\s*/i,'').replace(/\s*(sur|dans|à)?\s*(mon |l')?(youtube|spotify|whatsapp|google maps|maps|gmail|agenda|calendrier)/i,'').trim()});
+ if(m=s.match(/^(?:qui est|qui était|c'est quoi|qu'est-ce que?|parle-moi de)\s*(.+)/i))return O.wikipedia({sujet:m[1]});
+ if(/^(bonjour|salut|bonsoir|coucou)/i.test(s))return 'Bonjour. Que puis-je faire pour toi ?';
+ return O.ouvrir({service:'google',texte:s})}
+// ---- avec clé : Claude choisit les connecteurs
+const outil=(name,description,p={},required=[])=>({name,description,input_schema:{type:'object',properties:p,required}}),str={type:'string'};
+const outils=[outil('meteo','Météo actuelle et de demain',{ville:str}),outil('wikipedia','Résumé Wikipédia',{sujet:str},['sujet']),
+ outil('ouvrir','Prépare un bouton vers un service. texte = recherche, ou contenu du message',{service:{type:'string',enum:Object.keys(LIENS)},texte:str},['service','texte']),
+ outil('minuteur','Lance un minuteur',{minutes:{type:'number'},motif:str},['minutes']),outil('noter','Enregistre une note',{texte:str},['texte']),outil('lire_notes','Lit les notes'),outil('heure','Date et heure')];
+async function claude(q){const msgs=[...hist,{role:'user',content:q}];
+ for(let i=0;i<5;i++){const r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':R.cle,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
+  body:JSON.stringify({model:'claude-haiku-5-5',max_tokens:1500,tools:outils,messages:msgs,system:`Tu es ${R.nom}, un assistant vocal personnel. Français, calme, poli, une pointe d'humour. 1 à 3 phrases, sans mise en forme car tu es lu à voix haute. Dis franchement quand tu ne sais pas. Ville de l'utilisateur : ${R.ville}.`})});
+  if(!r.ok)throw Error(r.status==401?'la clé API est refusée':r.status==429?'trop de demandes, attends un peu':'Claude a répondu '+r.status);
+  const j=await r.json();msgs.push({role:'assistant',content:j.content});
+  if(j.stop_reason!='tool_use'){const t=j.content.filter(b=>b.type=='text').map(b=>b.text).join(' ')||"C'est fait.";hist=[...hist,{role:'user',content:q},{role:'assistant',content:t}].slice(-20);return t}
+  const res=[];for(const b of j.content)if(b.type=='tool_use'){let c;try{c=O[b.name]?await O[b.name](b.input):'Outil inconnu'}catch(e){c='Erreur : '+e.message}res.push({type:'tool_result',tool_use_id:b.id,content:String(c)})}
+  msgs.push({role:'user',content:res})}
+ return "Je n'ai pas réussi à terminer cette demande."}
+async function demande(q){q=q.trim();if(!q||occupe)return;occupe=true;ligne(q,'moi');const a=ligne('…');
+ try{const t=await(R.cle?claude(q):simple(q));a.remove();repond(t)}catch(e){a.remove();repond('Ça a échoué : '+(e instanceof TypeError?'pas de connexion au service':e.message)+'.')}occupe=false}
+$('f').onsubmit=e=>{e.preventDefault();if(occupe)return;const q=$('t').value;$('t').value='';demande(q)};
+// ---- micro
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;let rec=null;
+const fin=()=>{rec=null;$('mic').className='';$('mic').textContent='Parler';niveau=0};
+$('mic').onclick=()=>{if(!SR)return ligne("Le micro ne marche pas dans ce navigateur. Utilise Chrome ou Edge, ou écris ta demande.");
+ if(rec)return rec.stop();S&&S.cancel();rec=new SR();rec.lang='fr-FR';
+ rec.onresult=e=>demande(e.results[0][0].transcript);
+ rec.onerror=e=>{if(e.error=='not-allowed')ligne('Autorise le micro dans le navigateur, puis réessaie.');else if(e.error!='aborted')ligne("Je n'ai rien entendu. Réessaie.")};
+ rec.onend=fin;$('mic').className='on';$('mic').textContent='Stop';niveau=.5;rec.start()};
+// ---- réglages
+$('reg').onclick=()=>{const s=$('voix');s.replaceChildren(new Option('Automatique',''),...voixFr().map(v=>new Option(v.name,v.name)));for(const k of['nom','ville','voix','cle'])$(k).value=R[k];$('d').showModal()};
+$('d').querySelector('form').onsubmit=()=>{R={nom:$('nom').value.trim()||'Vesper',ville:$('ville').value.trim()||'Charleroi',voix:$('voix').value,cle:$('cle').value.trim()};garder('reglages',R);titre();dire(`${R.nom}, à ton service.`)};
+if(S)S.getVoices();
+// ---- la corde vibre quand il écoute ou parle
+const c=$('c'),x=c.getContext('2d'),calme=matchMedia('(prefers-reduced-motion:reduce)').matches;let amp=0;
+function trace(t){const w=c.clientWidth,h=c.clientHeight,k=devicePixelRatio||1;if(c.width!=Math.round(w*k)){c.width=Math.round(w*k);c.height=h*k}
+ x.setTransform(k,0,0,k,0,0);x.clearRect(0,0,w,h);amp+=(niveau-amp)*.08;x.lineWidth=4;x.strokeStyle='#1d2a26';x.beginPath();
+ for(let i=0;i<=w;i+=3){const p=i/w,y=h/2+Math.sin(p*Math.PI)*amp*38*Math.sin(p*17+(calme?0:t/110))*Math.cos(p*6-(calme?0:t/260));i?x.lineTo(i,y):x.moveTo(i,y)}
+ x.stroke();x.fillStyle='#f2b705';for(const i of[20,w-20]){x.beginPath();x.arc(i,h/2,8,0,7);x.fill()}requestAnimationFrame(trace)}
+requestAnimationFrame(trace);
+ligne(`Bonjour. Essaie : « météo », « minuteur 10 minutes », « note acheter du pain » ou « mets du jazz sur YouTube ».`);
+</script></body></html>
