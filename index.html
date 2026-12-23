@@ -45,7 +45,7 @@ const S=window.speechSynthesis;
 const voixFr=()=>S?S.getVoices().filter(v=>/^fr/i.test(v.lang)):[];
 function dire(t){if(!S)return;S.cancel();const u=new SpeechSynthesisUtterance(t);u.lang='fr-FR';
  const v=voixFr();u.voice=v.find(x=>x.name===R.voix)||v.find(x=>/paul|henri|thomas|claude|male/i.test(x.name))||v[0]||null;
- u.pitch=.8;u.rate=.98;u.onstart=()=>niveau=1;u.onend=u.onerror=()=>niveau=0;S.speak(u)}
+ u.pitch=.8;u.rate=.98;u.onstart=()=>niveau=1;u.onend=u.onerror=()=>niveau=0;setTimeout(()=>{S.resume();S.speak(u)},120)}
 function repond(t){ligne(t);dire(t)}
 // ---- connecteurs
 const J=async u=>{const r=await fetch(u);if(!r.ok)throw Error('service '+r.status);return r.json()};
@@ -100,11 +100,23 @@ $('f').onsubmit=e=>{e.preventDefault();if(occupe)return;const q=$('t').value;$('
 // ---- micro
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;let rec=null;
 const fin=()=>{rec=null;$('mic').className='';$('mic').textContent='Parler';niveau=0};
-$('mic').onclick=()=>{if(!SR)return ligne("Le micro ne marche pas dans ce navigateur. Utilise Chrome ou Edge, ou écris ta demande.");
- if(rec)return rec.stop();S&&S.cancel();rec=new SR();rec.lang='fr-FR';
- rec.onresult=e=>demande(e.results[0][0].transcript);
- rec.onerror=e=>{if(e.error=='not-allowed')ligne('Autorise le micro dans le navigateur, puis réessaie.');else if(e.error!='aborted')ligne("Je n'ai rien entendu. Réessaie.")};
- rec.onend=fin;$('mic').className='on';$('mic').textContent='Stop';niveau=.5;rec.start()};
+// Safari : la voix doit être débloquée par un appui
+let debloque=false;const debloquer=()=>{if(debloque||!S)return;debloque=true;const u=new SpeechSynthesisUtterance(' ');u.volume=0;S.speak(u)};
+$('mic').onclick=()=>{if(!SR)return ligne("Le micro ne marche pas dans ce navigateur. Écris ta demande.");
+ if(rec)return rec.finir();
+ if(debloque&&S)S.cancel();debloquer();
+ const r=rec=new SR();let texte='',envoye=false,pause,erreur='';
+ r.lang='fr-FR';r.interimResults=true;r.continuous=false;
+ const envoyer=()=>{if(envoye)return;envoye=true;clearTimeout(pause);clearTimeout(max);if(rec===r)fin();$('t').value='';
+  if(texte.trim())setTimeout(()=>demande(texte),250);
+  else ligne(erreur=='not-allowed'||erreur=='service-not-allowed'?"Micro refusé. Dans Réglages iPhone, active Siri ou la Dictée, puis autorise le micro pour ce site.":"Je n'ai rien entendu"+(erreur&&erreur!='no-speech'?' ('+erreur+')':'')+'. Réessaie.')};
+ r.finir=()=>{try{r.stop()}catch{}clearTimeout(pause);pause=setTimeout(()=>{envoyer();try{r.abort()}catch{}},700)};
+ const max=setTimeout(()=>r.finir(),12000);
+ r.onresult=e=>{if(envoye)return;texte=[...e.results].map(x=>x[0].transcript).join(' ');$('t').value=texte;clearTimeout(pause);pause=setTimeout(r.finir,1300)};
+ r.onerror=e=>{erreur=e.error};
+ r.onend=envoyer;$('mic').className='on';$('mic').textContent='Stop';niveau=.5;
+ try{r.start()}catch(e){erreur=e.message;envoyer()}};
+$('f').addEventListener('submit',debloquer);
 // ---- réglages
 $('reg').onclick=()=>{const s=$('voix');s.replaceChildren(new Option('Automatique',''),...voixFr().map(v=>new Option(v.name,v.name)));for(const k of['nom','ville','voix','cle'])$(k).value=R[k];$('d').showModal()};
 $('d').querySelector('form').onsubmit=()=>{R={nom:$('nom').value.trim()||'Vesper',ville:$('ville').value.trim()||'Charleroi',voix:$('voix').value,cle:$('cle').value.trim()};garder('reglages',R);titre();dire(`${R.nom}, à ton service.`)};
